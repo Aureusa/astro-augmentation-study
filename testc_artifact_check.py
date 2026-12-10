@@ -41,7 +41,7 @@ from optastra.data import build_dataloader
 from optastra.training.checkpointer import Checkpointer
 
 REFERENCE = "walmsley_transforms"
-LABELS = {REFERENCE: r"H/V flip + rotation + random crop", "rand_augment_all_ops_wt": "RandAugment",
+LABELS = {REFERENCE: "symmetry pipeline", "rand_augment_all_ops_wt": "RandAugment",
           "auto_augment_wt": "AutoAugment", "trivial_augment_wt": "TrivialAugment", "augmix_wt": "AugMix",
           "cutmix_wt": "CutMix", "mixup_wt": "MixUp"}     # the reference and the six policies stacked on it
 EXPERIMENTS = list(LABELS)
@@ -187,7 +187,7 @@ def analyse(args):
                          "gain_without_q1": ref["drop_no_q1_pp"].reindex(g.index.get_level_values(0)).values
                          - g["drop_no_q1_pp"].values}, index=g.index).round(2)
     gain.to_csv("results/tables/testc_artifact_robustness_gain.csv")
-    print("\nrobustness gain vs H/V flip + rotation + random crop (pp; Figure 7), with and without Q1:")
+    print("\nrobustness gain vs the symmetry pipeline (pp; Figure 7), with and without Q1:")
     print(gain.to_string())
 
     write_latex(df, summary, gain, by_family, truth_q1)
@@ -245,7 +245,7 @@ def write_latex(df, summary, gain, by_family, truth_q1):
     Path("results/tables/testc_artifact_flips.tex").write_text("\n".join(L) + "\n")
 
     G = [r"\begin{table}", r"\centering",
-         r"\caption{" + draft + r"Robustness gain of each policy over \emph{H/V flip + rotation + random crop} "
+         r"\caption{" + draft + r"Robustness gain of each policy over the symmetry pipeline "
          r"on Test-C (pp; positive is more robust, as in Fig.~\ref{fig:testc_robustness}), scored on all ten "
          r"questions and on the nine questions without the first, where an `artifact' answer is possible. "
          r"Means over five seeds.}",
