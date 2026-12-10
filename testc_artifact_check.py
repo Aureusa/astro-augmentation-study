@@ -220,8 +220,8 @@ def write_latex(df, summary, gain, by_family, truth_q1):
          r"\caption{" + draft + r"Where the new errors on the first question (smooth, featured or artefact) go. "
          r"Broken: test galaxies whose answer to this question is correct on the clean image but wrong on its "
          r"Test-C version, in per cent of the " + n_test + r" test galaxies. The next two columns split these "
-         r"broken answers into switches between smooth and featured and switches to `artifact', in per cent of "
-         r"the broken answers; the small remainder are galaxies whose majority answer is `artifact' itself. "
+         r"broken answers into switches between smooth and featured and switches to `artefact', in per cent of "
+         r"the broken answers; the small remainder are galaxies whose majority answer is `artefact' itself. "
          r"Only this question is used. Means over five seeds.}",
          r"\label{tab:artifact_flips}", r"\footnotesize",
          r"\begin{tabular}{l" + " rrr" * len(ends) + "}", r"\toprule",
@@ -230,7 +230,7 @@ def write_latex(df, summary, gain, by_family, truth_q1):
          "".join(r"\cmidrule(lr){%d-%d}" % (2 + 3 * k, 4 + 3 * k) for k in range(len(ends))),
          " & " + " & ".join([r"Broken & \multicolumn{2}{c}{of which (\%)}"] * len(ends)) + r" \\",
          "".join(r"\cmidrule(lr){%d-%d}" % (3 + 3 * k, 4 + 3 * k) for k in range(len(ends))),
-         "Model & " + " & ".join([r"(\%) & smooth$\leftrightarrow$featured & $\to$ `artifact'"] * len(ends))
+         "Model & " + " & ".join([r"(\%) & smooth$\leftrightarrow$featured & $\to$ `artefact'"] * len(ends))
          + r" \\", r"\midrule"]
     for e in exps:
         cells = []
