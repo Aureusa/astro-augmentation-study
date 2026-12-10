@@ -14,6 +14,16 @@ For each run directory:
      checkpoint loading and the eval transforms.
 
 Writes <run>/TEST.json and results/tables/old_runs_test.csv.
+
+Test-C (testc/README.md): `--test-root <test_c> --tag -C --splits test` evaluates the same checkpoints on the
+corrupted copy of the test split (same parquet, same labels) and writes <run>/TEST-C.json and
+results/tables/old_runs_test-C.csv instead.
+
+Runs trained with train.py (the sweep, runs/sweep/frac_<f>/) are evaluated from their
+ckpt_best_val_total_loss.pt, if finished (DONE.json); give several roots, e.g.
+`--runs-root runs runs/sweep/frac_0.01 runs/sweep/frac_0.05`. `--cache` decodes each eval set once and keeps
+it in memory, so many checkpoints share one decoding pass (exact for the plain centre-crop pipeline only;
+other pipelines are read from disk as before).
 """
 from __future__ import annotations
 
@@ -37,6 +47,7 @@ from train import DATA_DIR, SPLITS, build_pipeline
 import transforms  # noqa: F401
 
 from optastra.data import build_dataloader
+from optastra.data.sample import Sample
 from optastra.optim import Optimizer
 from optastra.training import Trainer
 from optastra.training.checkpointer import Checkpointer
@@ -48,6 +59,45 @@ torch.backends.cudnn.allow_tf32 = True
 RUN_DIR_RE = re.compile(r"^(?P<experiment>.+)_(?P<seed>\d+)(?P<tag>_[A-Za-z]+)?$")
 EVAL_RE = re.compile(r"optastra\.eval INFO\]: eval at iter (?P<iter>\d+)/\d+\s.*?val_total_loss=(?P<loss>[-+0-9.eE]+)")
 TOL = 0.01          # |recomputed - logged| val_total_loss that counts as a match
+BEST_CKPT = "ckpt_best_val_total_loss.pt"   # written by train.py (sweep runs)
+CACHEABLE = {("crop",)}                     # eval pipelines whose output stays on the uint8 grid
+
+
+def _as_list(samples):
+    return samples
+
+
+class _AsUint8(torch.utils.data.Dataset):
+    """Converts in the worker, so only uint8 crops travel through shared memory."""
+
+    def __init__(self, dataset):
+        self.dataset = dataset
+
+    def __len__(self):
+        return len(self.dataset)
+
+    def __getitem__(self, i):
+        s = self.dataset[i]
+        return torch.round(s.image * 255).to(torch.uint8), s.target
+
+
+class InMemoryDataset(torch.utils.data.Dataset):
+    """An eval dataset decoded once and held in memory as uint8. For to_float + crop the pixel values are
+    k / 255, so the round trip through uint8 is exact and every checkpoint sees bit-identical inputs."""
+
+    def __init__(self, dataset, batch_size: int, num_workers: int):
+        self.images, self.targets = [], []
+        for items in torch.utils.data.DataLoader(_AsUint8(dataset), batch_size=32, num_workers=num_workers,
+                                                 collate_fn=_as_list):
+            for image, target in items:
+                self.images.append(image.clone())
+                self.targets.append({k: v.clone() for k, v in target.items()})
+
+    def __len__(self):
+        return len(self.images)
+
+    def __getitem__(self, i):
+        return Sample(image=self.images[i].to(torch.float32) / 255, target=self.targets[i])
 
 
 def eval_transforms(experiment: str):
@@ -57,6 +107,20 @@ def eval_transforms(experiment: str):
         exp = EXPERIMENTS[experiment]
         return exp.val, exp.in_channels
     return ("crop",), 3
+
+
+def find_checkpoint(run_dir: Path):
+    """The checkpoint to evaluate: train.py's best checkpoint for finished sweep runs (None for unfinished
+    ones), otherwise the best logged eval that has a per-epoch checkpoint (the old runs)."""
+    if (run_dir / BEST_CKPT).exists():
+        if not (run_dir / "DONE.json").exists():
+            return None
+        done = json.loads((run_dir / "DONE.json").read_text())
+        return {"checkpoint": BEST_CKPT, "iter": done.get("best_iter"), "is_overall_best": True}
+    best = best_eval_with_checkpoint(run_dir)
+    if best is not None and best["iter"] is not None:
+        best["checkpoint"] = f"ckpt_{best['iter']}.pt"
+    return best or {"iter": None}
 
 
 def best_eval_with_checkpoint(run_dir: Path):
@@ -78,7 +142,8 @@ def best_eval_with_checkpoint(run_dir: Path):
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--runs-root", default="runs")
+    p.add_argument("--runs-root", nargs="+", default=["runs"], help="one or more directories of run directories")
+    p.add_argument("--cache", action="store_true", help="decode each eval set once and keep it in memory")
     p.add_argument("--only", nargs="*", help="run directory names to evaluate (default: all)")
     p.add_argument("--splits", nargs="+", default=["val", "test"], choices=["val", "test"])
     p.add_argument("--extra-val-transforms", nargs="*", default=[],
@@ -88,11 +153,15 @@ def main(argv=None) -> int:
     p.add_argument("--num-workers", type=int, default=16)
     p.add_argument("--precision", default="bf16")
     p.add_argument("--overwrite", action="store_true")
-    p.add_argument("--table", default="results/tables/old_runs_test.csv")
+    p.add_argument("--table", default=None, help="default: results/tables/old_runs_test<tag>.csv")
+    p.add_argument("--test-root", type=Path, default=None,
+                   help="image root for the test split, e.g. a Test-C set (default: the clean images)")
+    p.add_argument("--tag", default="", help="suffix of the output files, e.g. -C -> TEST-C.json")
     args = p.parse_args(argv)
+    args.table = args.table or f"results/tables/old_runs_test{args.tag}.csv"
 
-    root = Path(args.runs_root)
-    dirs = sorted(d for d in root.iterdir() if d.is_dir() and RUN_DIR_RE.match(d.name) and (d / "log.log").exists())
+    dirs = [d for root in args.runs_root for d in sorted(Path(root).iterdir())
+            if d.is_dir() and RUN_DIR_RE.match(d.name) and (d / "log.log").exists()]
     if args.only:
         dirs = [d for d in dirs if d.name in set(args.only)]
     task = GZD5Task()
@@ -104,22 +173,34 @@ def main(argv=None) -> int:
         # only exist during one evaluation (cached persistent loaders keep every pipeline's workers alive).
         key = (split, tuple(names))
         if key not in datasets:
-            datasets[key] = DECaLSDataset(parquet_path=SPLITS[split], data_root=DATA_DIR, transform=build_pipeline(names))
+            root = args.test_root if split == "test" and args.test_root else DATA_DIR
+            datasets[key] = DECaLSDataset(parquet_path=SPLITS[split], data_root=root, transform=build_pipeline(names))
+            if args.cache and tuple(names) in CACHEABLE:
+                t0 = time.time()
+                datasets[key] = InMemoryDataset(datasets[key], args.batch_size, args.num_workers)
+                print(f"cached {split} {'+'.join(names)} from {root}: {len(datasets[key])} images, "
+                      f"{time.time() - t0:.0f} s", flush=True)
+        cached = isinstance(datasets[key], InMemoryDataset)
         return build_dataloader(datasets[key], task=task, batch_size=args.batch_size, shuffle=False,
-                                num_workers=args.num_workers, persistent_workers=False, pin_memory=True)
+                                num_workers=0 if cached else args.num_workers, persistent_workers=False,
+                                pin_memory=True)
 
     rows = []
     for d in dirs:
-        out_file = d / "TEST.json"
+        out_file = d / f"TEST{args.tag}.json"
         if out_file.exists() and not args.overwrite:
             rows.append(json.loads(out_file.read_text()))
             continue
         experiment, seed = RUN_DIR_RE.match(d.name).group("experiment"), RUN_DIR_RE.match(d.name).group("seed")
         val_names, in_channels = eval_transforms(experiment)
-        rec = {"run": d.name, "experiment": experiment, "seed": seed, "eval_transforms": list(val_names)}
-        best = best_eval_with_checkpoint(d)
-        if best is None or best["iter"] is None:
-            rec["error"] = "no eval lines" if best is None else "no checkpoint for any eval"
+        rec = {"run": d.name, "run_dir": str(d), "experiment": experiment, "seed": seed,
+               "eval_transforms": list(val_names)}
+        best = find_checkpoint(d)
+        if best is None:
+            print(f"[{d}] unfinished, skipped", flush=True)
+            continue
+        if "checkpoint" not in best:
+            rec["error"] = "no eval lines" if "overall_best_iter" not in best else "no checkpoint for any eval"
             print(f"[{d.name}] {rec['error']}", flush=True)
             rows.append(rec)
             continue
@@ -127,7 +208,7 @@ def main(argv=None) -> int:
         t0 = time.time()
         try:
             model = get_model(in_channels=in_channels, num_classes=num_answers, dropout=0.0)
-            ckpt = torch.load(d / f"ckpt_{best['iter']}.pt", map_location="cpu")
+            ckpt = torch.load(d / best["checkpoint"], map_location="cpu")
             Checkpointer.load_model_state_dict(model, ckpt["model"])        # strict: fails on any key mismatch
             trainer = Trainer(model=model, task=task, optimizer=Optimizer.create("adamw", model, lr=1e-4),
                               precision=args.precision)
@@ -142,12 +223,12 @@ def main(argv=None) -> int:
             print(f"[{d.name}] ERROR {rec['error']}", flush=True)
             rows.append(rec)
             continue
-        if "val" in rec:
+        if "val" in rec and "logged_loss" in rec:
             rec["val_matches_log"] = abs(rec["val"]["total_loss"] - rec["logged_loss"]) < TOL
         rec["eval_seconds"] = round(time.time() - t0, 1)
         out_file.write_text(json.dumps(rec, indent=2))
-        msg = f"[{d.name}] ckpt {best['iter']}" + ("" if best["is_overall_best"] else f" (overall best {best['overall_best_iter']} has no ckpt)")
-        if "val" in rec:
+        msg = f"[{d}] ckpt {best['iter']}" + ("" if best["is_overall_best"] else f" (overall best {best['overall_best_iter']} has no ckpt)")
+        if "val_matches_log" in rec:
             msg += f"  val {rec['val']['total_loss']:.4f} vs logged {rec['logged_loss']:.4f} -> {'OK' if rec['val_matches_log'] else 'MISMATCH'}"
         if "test" in rec:
             msg += f"  test {rec['test']['total_loss']:.4f}"

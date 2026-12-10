@@ -62,6 +62,7 @@ torch.backends.cudnn.allow_tf32 = True
 DATA_DIR = Path(os.environ.get("GZD5_DATA_DIR", Path.home() / "project_data" / "aa_gz_decals"))
 SPLITS = {s: DATA_DIR / f"decals_split_{s}.parquet" for s in ("train", "val", "test")}
 METRIC = "val_total_loss"
+ACTIVE_LOG_SECONDS = 15 * 60    # a log.log written more recently than this means the run is in progress elsewhere
 
 
 def parse_args(argv=None):
@@ -152,6 +153,11 @@ def main(argv=None) -> int:
     out = Path(args.output_dir) if args.output_dir else default_output_dir(args)
     if (out / "DONE.json").exists():
         print(f"[skip] {out} is already finished (DONE.json)")
+        return 0
+    log = out / "log.log"
+    if log.exists() and time.time() - log.stat().st_mtime < ACTIVE_LOG_SECONDS:
+        # another job (several sweep jobs can share runs/) is training this run right now
+        print(f"[skip] {out} is being trained elsewhere (log.log written {time.time() - log.stat().st_mtime:.0f} s ago)")
         return 0
     out.mkdir(parents=True, exist_ok=True)
     logger = setup_logging(str(out), filename="log.log")

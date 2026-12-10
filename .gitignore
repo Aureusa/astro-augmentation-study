@@ -28,6 +28,3 @@ __pycache__/
 .idea/
 .DS_Store
 
-# Slurm output and temporary files
-slurm_output/
-*.slurm
