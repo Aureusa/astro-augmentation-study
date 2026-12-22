@@ -3,16 +3,12 @@ from optastra.transforms.ops import ALL_OP_NAMES     # all 14 ops (photometric +
 from optastra.transforms import Transform
 
 
-@Transform.register(config=RandAugmentConfig())
+# The strength is in the registered config, so that `{"name": "randaugment_weak", "magnitude": 3}` works.
+@Transform.register(config=RandAugmentConfig(ops=list(ALL_OP_NAMES), magnitude=5))
 def randaugment_moderate(cfg):
-    cfg.ops = list(ALL_OP_NAMES)
-    cfg.magnitude = 5
     return RandAugment(cfg)
 
 
-@Transform.register(config=RandAugmentConfig())
+@Transform.register(config=RandAugmentConfig(ops=list(ALL_OP_NAMES), magnitude=2))
 def randaugment_weak(cfg):
-    cfg.ops = list(ALL_OP_NAMES)
-    cfg.magnitude = 2
     return RandAugment(cfg)
-
