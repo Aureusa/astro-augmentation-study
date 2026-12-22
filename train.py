@@ -8,7 +8,7 @@ val_total_loss with a patience counted in evaluations. `--max-epochs` is only a 
 every epoch, but at least every `--min-eval-iters` iterations, so tiny training subsets do not spend all their
 time on the (full) validation set. After training, the best checkpoint is evaluated once on the test split.
 
-Output: <runs-root>/frac_<f>/<experiment>_<seed>/ with log.log, config.json, train_subset.npy,
+Output: <runs-root>/frac_<f>/<experiment>_<seed>/ with log.log, config.json, run.yaml, train_subset.npy,
 ckpt_best_val_total_loss.pt, the latest resumable checkpoint (older ones are deleted), and DONE.json once
 finished. Re-running the same command resumes an unfinished run and skips a finished one.
 """
@@ -16,10 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
-import random
-import re
 import subprocess
 import sys
 import time
@@ -37,21 +34,10 @@ from task import gz_decals, gz_decals_augmix  # noqa: F401  (register gzd5_task,
 
 import transforms  # noqa: F401  (registers the astro_augment transforms and batch transforms)
 
-from optastra.data import build_dataloader
-from optastra.optim import Optimizer, Scheduler
-from optastra.tasks import Task
-from optastra.training import Trainer
-from optastra.training.checkpointer import Checkpointer
-from optastra.training.hooks.batch_transform import BatchTransformHook
-from optastra.training.hooks.checkpoint import BestCheckpointHook, CheckpointHook
-from optastra.training.hooks.common_metrics_printer import CommonMetricPrinterHook
-from optastra.training.hooks.early_stopping import EarlyStoppingHook
-from optastra.training.hooks.eval import EvalHook
-from optastra.training.hooks.resume import ResumeHook
-from optastra.training.hooks.scheduler import SchedulerHook
-from optastra.training.hooks.writer import JSONWriterHook
+from optastra import BatchTransform, Task, build_dataloader, fit, seed_everything
+from optastra.training.hooks import BatchTransformHook
 from optastra.training.logging_config import setup_logging
-from optastra.transforms import BatchTransform, Compose, Transform
+from optastra.transforms import Compose
 
 torch.backends.cudnn.enabled = True
 torch.backends.cudnn.benchmark = True
@@ -108,21 +94,6 @@ def default_output_dir(args) -> Path:
     return Path(args.runs_root) / f"frac_{args.train_fraction:g}" / f"{args.experiment}_{args.seed}"
 
 
-class LatestCheckpointHook(CheckpointHook):
-    """CheckpointHook that keeps only the newest periodic checkpoint (enough to resume), so a run does not
-    leave one 50 MB file per epoch behind. The best checkpoint is written separately by BestCheckpointHook."""
-
-    _PERIODIC = re.compile(r"^ckpt_(\d+)\.pt$")
-
-    def after_step(self, state) -> None:
-        if state.iter == 0 or state.iter % self.save_every != 0:
-            return
-        keep = os.path.basename(self.checkpointer.save(state, self.checkpointer.periodic_name(state.iter)))
-        for f in os.listdir(self.checkpointer.output_dir):
-            if self._PERIODIC.match(f) and f != keep:
-                os.remove(os.path.join(self.checkpointer.output_dir, f))
-
-
 def _git_info(path: Path) -> dict:
     def git(*cmd):
         try:
@@ -133,7 +104,7 @@ def _git_info(path: Path) -> dict:
 
 
 def build_pipeline(names) -> Compose:
-    return Compose([Transform.create("to_float"), *[Transform.create(n) for n in names]])
+    return Compose(["to_float", *names])
 
 
 def make_loader(dataset, task, batch_size, shuffle, num_workers):
@@ -162,9 +133,7 @@ def main(argv=None) -> int:
     out.mkdir(parents=True, exist_ok=True)
     logger = setup_logging(str(out), filename="log.log")
 
-    random.seed(args.seed)
-    np.random.seed(args.seed)
-    torch.manual_seed(args.seed)
+    seed_everything(args.seed)
 
     # ---- data: a fixed, nested random subset of the training split
     train_full = DECaLSDataset(parquet_path=SPLITS["train"], data_root=DATA_DIR, transform=build_pipeline(exp.train))
@@ -189,18 +158,14 @@ def main(argv=None) -> int:
     eval_period = max(iters_per_epoch, args.min_eval_iters)
     max_iter = args.max_epochs * iters_per_epoch
 
-    # ---- model, optimiser, schedule
+    # ---- model, schedule
     num_answers = sum(len(q.answers) for q in GZD5_QUESTIONS)
     model = get_model(in_channels=exp.in_channels, num_classes=num_answers, dropout=0.0)
-    optimizer = Optimizer.create("adamw", model, lr=args.lr)
     if args.schedule == "constant":
-        warm, start = max(args.warmup_steps, 1), 0.01
-        scheduler = torch.optim.lr_scheduler.LambdaLR(
-            optimizer, lambda s: start + (1 - start) * min(1.0, s / warm))
+        scheduler = {"name": "warmup_constant", "warmup_steps": max(args.warmup_steps, 1)}
     else:
         total = args.cosine_epochs * iters_per_epoch
-        scheduler = Scheduler.create("warmup_cosine", optimizer=optimizer, warmup_steps=min(args.warmup_steps, total),
-                                     total_steps=total)
+        scheduler = {"name": "warmup_cosine", "warmup_steps": min(args.warmup_steps, total), "total_steps": total}
 
     config = {
         "args": vars(args), "experiment": exp.describe(), "output_dir": str(out),
@@ -216,45 +181,31 @@ def main(argv=None) -> int:
     logger.info(f"train subset {n_train}/{n_full} ({args.train_fraction:g}), {iters_per_epoch} iters/epoch, "
                 f"eval every {eval_period} iters, patience {args.patience} evals, cap {max_iter} iters")
 
-    # ---- trainer and hooks
-    trainer = Trainer(model=model, task=task, optimizer=optimizer, precision=args.precision)
-    checkpointer = Checkpointer(str(out))
-    early_stopping = EarlyStoppingHook(metric=METRIC, patience=args.patience)
-    hooks = [
-        ResumeHook(checkpointer),
-        LatestCheckpointHook(checkpointer, save_every=eval_period),
-        BestCheckpointHook(checkpointer, metric=METRIC, mode="min"),
-        CommonMetricPrinterHook(log_every=args.log_every),
-        JSONWriterHook(output_dir=str(out / "logs"), log_every=args.log_every),
-        SchedulerHook(scheduler),
-        EvalHook(eval_period, eval_fn=lambda: trainer.evaluate(val_loader)),
-        early_stopping,
-    ]
-    if exp.batch:
-        hooks.append(BatchTransformHook([BatchTransform.create(n) for n in exp.batch]))
-    trainer.register_hooks(hooks)
-
+    # ---- train until early stopping; resumes an unfinished run in `out`
     t0 = time.time()
-    trainer.train(train_loader, max_iter=max_iter)
-    stopped_early = bool(trainer.state.should_stop)
-    done = {"stopped_early": stopped_early, "last_iter": int(trainer.state.iter),
-            "best_" + METRIC: float(early_stopping.tracker.best), "train_seconds": round(time.time() - t0, 1)}
-    if not stopped_early:
+    run = fit(
+        model, task, train_loader, val_loader, output_dir=out, max_iter=max_iter,
+        optimizer={"name": "adamw", "lr": args.lr}, scheduler=scheduler, precision=args.precision,
+        eval_every=eval_period, monitor=METRIC, patience=args.patience, keep_last=1, log_every=args.log_every,
+        hooks=[BatchTransformHook([BatchTransform.create(n) for n in exp.batch])] if exp.batch else [],
+        config=json.loads(json.dumps(config)),
+    )
+    state = run.trainer.state
+    done = {"stopped_early": bool(state.should_stop), "last_iter": int(state.iter),
+            "best_" + METRIC: float(run.best), "train_seconds": round(time.time() - t0, 1)}
+    if not state.should_stop:
         logger.warning(f"run hit the {max_iter}-iteration cap without early stopping; raise --max-epochs")
 
     # ---- test split, best checkpoint
-    best_path = Path(checkpointer.path(checkpointer.best_name(METRIC)))
+    best_path = out / f"ckpt_best_{METRIC}.pt"
     if not args.no_test and best_path.exists():
-        ckpt = torch.load(best_path, map_location="cpu")
-        Checkpointer.load_model_state_dict(model, ckpt["model"])
         test_ds = DECaLSDataset(parquet_path=SPLITS["test"], data_root=DATA_DIR, transform=build_pipeline(exp.val))
         if args.limit_eval:
             test_ds = Subset(test_ds, list(range(min(args.limit_eval, len(test_ds)))))
-        tester = Trainer(model=model, task=task, optimizer=optimizer, precision=args.precision)
-        test_metrics = tester.evaluate(make_loader(test_ds, task, args.batch_size, False, eval_workers), prefix="test")
-        done["best_iter"] = int(ckpt["iter"])
+        test_metrics = run.evaluate(make_loader(test_ds, task, args.batch_size, False, eval_workers))
+        done["best_iter"] = int(torch.load(best_path, map_location="cpu")["iter"])
         done["test"] = {k: float(v) for k, v in test_metrics.items()}
-        logger.info(f"test metrics (best checkpoint, iter {ckpt['iter']}): "
+        logger.info(f"test metrics (best checkpoint, iter {done['best_iter']}): "
                     + "  ".join(f"test_{k}={v:.4f}" for k, v in test_metrics.items()))
     done["finished"] = time.strftime("%Y-%m-%d %H:%M:%S")
     (out / "DONE.json").write_text(json.dumps(done, indent=2))
