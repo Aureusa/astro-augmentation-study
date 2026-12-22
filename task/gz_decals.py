@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from typing import Any, Mapping
 import torch
 
-from optastra.tasks import Task, Stage
+from optastra.tasks import StagedTask, Stage, Task
 from optastra.nn.features import HeadOutput
 
 from .gdz_5_schema import GZD5_QUESTIONS
@@ -18,7 +18,7 @@ class GZD5TaskConfig:
     ignore_unanswered: bool = True
 
 
-class GZD5Task(Task):
+class GZD5Task(StagedTask):
 
     required_fields = ("logits",)
     collate = "dense"
