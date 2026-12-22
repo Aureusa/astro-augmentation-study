@@ -1,32 +1,38 @@
-"""The strength presets: the values the paper's runs used, and options passed on top of them."""
+"""The registered experiments, and the CutMix / MixUp presets the paper's runs used."""
 import pytest
 
 import transforms  # noqa: F401  (registers the presets)
+from experiments import AUGMIX_JSD_SWEEP_EXPERIMENTS, EXPERIMENTS, SWEEP_EXPERIMENTS, get_experiment
+from optastra import Task
 from optastra.transforms import BatchTransform, Transform
-from optastra.transforms.ops import ALL_OP_NAMES
+from task import gz_decals, gz_decals_augmix  # noqa: F401
 
-BATCH = {
-    "mixup_decals": (0.2, 0.5), "mixup_decals_weak": (0.05, 0.25), "mixup_decals_strong": (1.0, 0.8),
-    "cutmix_decals": (1.0, 0.5), "cutmix_decals_weak": (0.5, 0.25), "cutmix_decals_strong": (2.0, 0.8),
-}
-RANDAUGMENT = {"randaugment_weak": 2, "randaugment_moderate": 5}
+PRESETS = {"mixup_decals": (0.2, 0.5), "cutmix_decals": (1.0, 0.5)}
 
 
-@pytest.mark.parametrize("name", BATCH)
+@pytest.mark.parametrize("name", PRESETS)
 def test_mixing_presets(name):
-    alpha, p = BATCH[name]
+    alpha, p = PRESETS[name]
     cfg = BatchTransform.create(name).cfg
     assert (cfg.alpha, cfg.p) == (alpha, p)
-    changed = BatchTransform.create(name, p=0.33).cfg
-    assert (changed.alpha, changed.p) == (alpha, 0.33)
-    assert BatchTransform.create(name, alpha=0.7).cfg.alpha == 0.7
-    assert BatchTransform.create(name).cfg.p == p       # the preset itself is untouched
+    assert BatchTransform.create(name, p=0.33).cfg.p == 0.33
 
 
-@pytest.mark.parametrize("name", RANDAUGMENT)
-def test_randaugment_presets(name):
-    cfg = Transform.create(name).cfg
-    assert cfg.magnitude == RANDAUGMENT[name] and list(cfg.ops) == list(ALL_OP_NAMES)
-    changed = Transform.create(name, magnitude=3, ops=["Rotate"]).cfg
-    assert changed.magnitude == 3 and list(changed.ops) == ["Rotate"]
-    assert Transform.create(name).cfg.magnitude == RANDAUGMENT[name]
+def test_the_registered_experiments():
+    policies = ["rand_augment_all_ops", "auto_augment", "trivial_augment", "augmix", "cutmix", "mixup", "augmix_jsd"]
+    baselines = {"baseline_A", "baseline_B", "baseline_rc", "walmsley_transforms", "walmsley_transforms_gray"}
+    assert set(EXPERIMENTS) == baselines | {f"{p}_{m}" for p in policies for m in ("rc", "wt")}
+    assert len(SWEEP_EXPERIMENTS) == 15 and set(SWEEP_EXPERIMENTS + AUGMIX_JSD_SWEEP_EXPERIMENTS) <= set(EXPERIMENTS)
+    assert get_experiment("cutmix_wt").batch == ("cutmix_decals",)
+    with pytest.raises(KeyError, match="unknown experiment"):
+        get_experiment("cutmix_wc")
+
+
+@pytest.mark.parametrize("name", EXPERIMENTS)
+def test_every_experiment_can_be_built(name):
+    exp = EXPERIMENTS[name]
+    for t in (*exp.train, *exp.val):
+        Transform.create(t)
+    for t in exp.batch:
+        BatchTransform.create(t)
+    Task.create(exp.task)

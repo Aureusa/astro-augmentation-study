@@ -3,13 +3,13 @@
 Names follow the run directories in runs/, so a new run is directly comparable with the old one of the same
 name. Every pipeline starts with `to_float`.
 
-    <policy>[_weak|_strong]_<modality>
+    <policy>_<modality>
 
     modality  rc  random 224 crop                         (fixed size, random position)
               wt  Walmsley transforms: hflip, vflip, rotation (0-180, reflect), random 224 crop
-    policy    applied after the modality's crop; no strength suffix = the standard (paper) preset
+    policy    applied after the modality's crop
 
-    augmix_jsd[_weak|_strong]_<modality> is AugMix trained with its Jensen-Shannon consistency loss
+    augmix_jsd_<modality> is AugMix trained with its Jensen-Shannon consistency loss
     (task gzd5_augmix_task, task/gz_decals_augmix.py).
 
 RandomResizedCrop (`rrc`) experiments are deliberately not registered: they trained on zoomed-in views but
@@ -19,8 +19,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-__all__ = ["Experiment", "EXPERIMENTS", "SWEEP_EXPERIMENTS", "AUGMIX_JSD_SWEEP_EXPERIMENTS",
-           "AUGMIX_JSD_STRENGTH_EXPERIMENTS", "get_experiment"]
+__all__ = ["Experiment", "EXPERIMENTS", "SWEEP_EXPERIMENTS", "AUGMIX_JSD_SWEEP_EXPERIMENTS", "get_experiment"]
 
 
 @dataclass(frozen=True)
@@ -40,19 +39,15 @@ class Experiment:
 
 CROP = {"rc": ("random_crop",), "wt": ("walmsley_transforms",)}
 
-# family -> {strength: (per-sample Transform name or None, BatchTransform name or None)}
+# family (= run-name stem) -> (per-sample Transform name or None, BatchTransform name or None)
 POLICIES = {
-    "rand_augment_all_ops": {"strong": ("rand_augment_all_ops", None)},          # N=2, M=9: the standard preset
-    "randaugment": {"weak": ("randaugment_weak", None), "moderate": ("randaugment_moderate", None)},
-    "auto_augment": {s: (f"auto_augment{suf}", None) for s, suf in [("weak", "_weak"), ("moderate", ""), ("strong", "_strong")]},
-    "trivial_augment": {s: (f"trivial_augment{suf}", None) for s, suf in [("weak", "_weak"), ("moderate", ""), ("strong", "_strong")]},
-    "augmix": {s: (f"augmix{suf}", None) for s, suf in [("weak", "_weak"), ("moderate", ""), ("strong", "_strong")]},
-    "cutmix": {s: (None, f"cutmix_decals{suf}") for s, suf in [("weak", "_weak"), ("moderate", ""), ("strong", "_strong")]},
-    "mixup": {s: (None, f"mixup_decals{suf}") for s, suf in [("weak", "_weak"), ("moderate", ""), ("strong", "_strong")]},
+    "rand_augment_all_ops": ("rand_augment_all_ops", None),          # N=2, M=9
+    "auto_augment": ("auto_augment", None),
+    "trivial_augment": ("trivial_augment", None),
+    "augmix": ("augmix", None),
+    "cutmix": (None, "cutmix_decals"),
+    "mixup": (None, "mixup_decals"),
 }
-# the "standard" strength of each family = the preset whose run name has no strength suffix
-STANDARD = {"rand_augment_all_ops": "strong", "auto_augment": "moderate", "trivial_augment": "moderate",
-            "augmix": "moderate", "cutmix": "moderate", "mixup": "moderate"}
 
 
 def _build() -> dict[str, Experiment]:
@@ -64,47 +59,34 @@ def _build() -> dict[str, Experiment]:
         Experiment("walmsley_transforms_gray", train=("to_grayscale", *CROP["wt"]), val=("to_grayscale", "crop"),
                    in_channels=1, notes="channel-mean grayscale, then Walmsley transforms"),
     ]
-    for family, presets in POLICIES.items():
-        for strength, (per_sample, batch) in presets.items():
-            if family in STANDARD and strength == STANDARD[family]:
-                stem = family
-            elif family == "randaugment":
-                stem = f"randaugment_{strength}"                    # historical names: randaugment_weak_rc, ...
-            else:
-                stem = f"{family}_{strength}"
-            for modality, crop in CROP.items():
-                exps.append(Experiment(
-                    f"{stem}_{modality}",
-                    train=crop + ((per_sample,) if per_sample else ()),
-                    batch=(batch,) if batch else (),
-                    notes=f"{family} ({strength}) after {modality}",
-                ))
-    # AugMix with the Jensen-Shannon consistency loss: same presets and names as augmix_*, family augmix_jsd
-    for strength, suffix in [("weak", "_weak"), ("moderate", ""), ("strong", "_strong")]:
-        stem = "augmix_jsd" if strength == "moderate" else f"augmix_jsd_{strength}"
-        for modality, crop in CROP.items():
+    for modality, crop in CROP.items():
+        for family, (per_sample, batch) in POLICIES.items():
             exps.append(Experiment(
-                f"{stem}_{modality}", train=crop + (f"augmix_views{suffix}",), task="gzd5_augmix_task",
-                notes=f"augmix ({strength}) + Jensen-Shannon consistency loss after {modality}",
+                f"{family}_{modality}",
+                train=crop + ((per_sample,) if per_sample else ()),
+                batch=(batch,) if batch else (),
+                notes=f"{family} after {modality}",
             ))
+        # the same AugMix preset, trained with the Jensen-Shannon consistency loss
+        exps.append(Experiment(
+            f"augmix_jsd_{modality}", train=crop + ("augmix_views",), task="gzd5_augmix_task",
+            notes=f"augmix + Jensen-Shannon consistency loss after {modality}",
+        ))
     return {e.name: e for e in exps}
 
 
 EXPERIMENTS = _build()
 
-# The training-set-size sweep: the no-policy references and every family at its standard strength, in both
-# crop modalities. Ordered by priority -- the sweep runs them in this order within each fraction.
+# The training-set-size sweep: the no-policy references and every policy, in both crop modalities.
+# Ordered by priority -- the sweep runs them in this order within each fraction.
 SWEEP_EXPERIMENTS = [
     "walmsley_transforms", "baseline_B", "baseline_rc",
     *[f"{family}_wt" for family in ["augmix", "trivial_augment", "mixup", "auto_augment", "rand_augment_all_ops", "cutmix"]],
     *[f"{family}_rc" for family in ["augmix", "trivial_augment", "mixup", "auto_augment", "rand_augment_all_ops", "cutmix"]],
 ]
 
-# AugMix + Jensen-Shannon loss (train_augmix_jsd.slurm): the standard preset over every training-set size, and
-# the weak / strong presets on the full training set only, as in the strength study.
+# AugMix + Jensen-Shannon loss (train_augmix_jsd.slurm), over every training-set size.
 AUGMIX_JSD_SWEEP_EXPERIMENTS = ["augmix_jsd_wt", "augmix_jsd_rc"]
-AUGMIX_JSD_STRENGTH_EXPERIMENTS = ["augmix_jsd_weak_wt", "augmix_jsd_weak_rc",
-                                   "augmix_jsd_strong_wt", "augmix_jsd_strong_rc"]
 
 
 def get_experiment(name: str) -> Experiment:

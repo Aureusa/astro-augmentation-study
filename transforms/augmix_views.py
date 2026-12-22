@@ -19,11 +19,7 @@ class AugMixViewsConfig:
     augmix: str = "augmix"      # registered AugMix preset used for both augmented views
 
 
+@Transform.register(config=AugMixViewsConfig())
 def augmix_views(cfg: AugMixViewsConfig) -> MultiViewTransform:
     augmix = Transform.create(cfg.augmix)
     return MultiViewTransform([Compose([]), augmix, augmix])
-
-
-for _suffix in ("", "_weak", "_strong"):
-    Transform.register(augmix_views, config=AugMixViewsConfig(augmix=f"augmix{_suffix}"),
-                       name=f"augmix_views{_suffix}")

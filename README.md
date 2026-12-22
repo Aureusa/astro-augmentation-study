@@ -190,7 +190,7 @@ Figures are in `results/figures/paper/` (PDF and PNG), tables in `results/tables
 ### Notes
 
 - **Numerical reproducibility.** Runs use bf16 mixed precision and non-deterministic GPU kernels, so a rerun gives slightly different numbers for each seed. Means over the five seeds, and the conclusions, are stable.
-- **Other registered experiments.** `experiments.py` also registers configurations that are not in the paper (weak and strong policy presets, grey-scale and older baselines). The Slurm scripts above queue only those of the paper.
+- **Other registered experiments.** `experiments.py` also registers configurations that are not in the paper (grey-scale and older baselines). The Slurm scripts above queue only those of the paper.
 
 ## Citation
 

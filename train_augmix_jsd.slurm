@@ -10,10 +10,9 @@
 
 # AugMix with the Jensen-Shannon consistency loss (task/gz_decals_augmix.py), in both crop modalities, wt
 # (on top of H/V flip + rotation + random crop) first, then rc (after a random crop); MODALITIES="wt" runs one.
-# 25 runs per modality (5 seeds each): the standard preset at 1, 5, 20 and 50% with the sweep protocol of train_sweep.slurm (constant LR,
+# 25 runs per modality (5 seeds each): 1, 5, 20 and 50% with the sweep protocol of train_sweep.slurm (constant LR,
 #      early stopping on a 5000-image val subset), and at 100% with the protocol of the old full-data runs
 #      it is compared with (100-epoch warmup-cosine, patience 10, full val split).
-# (experiments.py also registers weak / strong presets; they are not used in the paper and not queued here.)
 # One A100 runs 4 of these trainings (the GPU, not the CPUs, is the limit: ~15-18 GB each), so the two
 # modalities are best run as two jobs at 48 CPUs each, which fits the 96-CPU per-user limit. 180 GB lets the
 # page cache hold the 98 GB of image zips; with 120 GB the 50%/100% runs re-read every image from NFS:

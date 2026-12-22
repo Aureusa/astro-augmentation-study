@@ -60,16 +60,6 @@ def mixup_decals(cfg):
     return MixUp(cfg)
 
 
-@BatchTransform.register(config=MixUpConfig(alpha=0.05, p=0.25))
-def mixup_decals_weak(cfg):
-    return MixUp(cfg)
-
-
-@BatchTransform.register(config=MixUpConfig(alpha=1.0, p=0.8))
-def mixup_decals_strong(cfg):
-    return MixUp(cfg)
-
-
 @dataclass
 class CutMixConfig:
     alpha: float = 1.0
@@ -155,15 +145,4 @@ class CutMix(BatchTransform):
 
 @BatchTransform.register(config=CutMixConfig())
 def cutmix_decals(cfg):
-    return CutMix(cfg)
-
-
-@BatchTransform.register(config=CutMixConfig(alpha=0.5, p=0.25))
-def cutmix_decals_weak(cfg):
-    return CutMix(cfg)
-
-
-# alpha 2 concentrates lam near 0.5 -> a consistently sized patch, not occasional huge swaps
-@BatchTransform.register(config=CutMixConfig(alpha=2.0, p=0.8))
-def cutmix_decals_strong(cfg):
     return CutMix(cfg)
